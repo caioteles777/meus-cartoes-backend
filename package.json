@@ -1,0 +1,12 @@
+{
+  "name": "meus-cartoes-backend",
+  "version": "1.0.0",
+  "description": "API do Meus Cartões — serve anúncios reais e rastreia impressões/cliques",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
