@@ -1,15 +1,157 @@
+
 // server.js — API do Meus Cartões, em Node.js puro (módulo http nativo).
 // Zero dependências pra rodar: só precisa do Node instalado.
 // Pra produção, troque `node server.js` local por deploy no Railway/Render (grátis no plano free).
 
 const http = require('http');
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
 const { readDb, writeDb } = require('./db');
 
 const PORT = process.env.PORT || 3001;
-const EMBED_JS_PATH = path.join(__dirname, '..', 'embed.js');
+
+// Conteúdo do script embed, embutido direto aqui (evita depender de outro
+// arquivo fora do repositório enviado pro Railway/GitHub — só precisa deste
+// server.js + db.js + package.json).
+const EMBED_JS = `/**
+ * Meus Cartões — Script Embed
+ * Vanilla JS, zero dependências.
+ */
+(function () {
+  'use strict';
+  var scriptTag = document.currentScript;
+  if (!scriptTag) return;
+  var CONFIG = {
+    siteId: scriptTag.getAttribute('data-site-id'),
+    position: scriptTag.getAttribute('data-position') || 'right',
+    interval: parseInt(scriptTag.getAttribute('data-interval') || '8', 10) * 1000,
+    color: scriptTag.getAttribute('data-color') || scriptTag.getAttribute('data-theme') || '#7c3aed',
+    format: scriptTag.getAttribute('data-format') || 'rect',
+    count: parseInt(scriptTag.getAttribute('data-count') || '1', 10),
+    category: scriptTag.getAttribute('data-category') || 'geral',
+    source: scriptTag.getAttribute('data-source') || '',
+    api: scriptTag.getAttribute('data-api') || (location.protocol + '//' + location.host),
+  };
+  if (!CONFIG.siteId) { console.warn('[MeusCartoes] data-site-id não informado.'); return; }
+  var NAMED_THEMES = { purple:'#7c3aed', blue:'#3b82f6', pink:'#ec4899', orange:'#f97316', green:'#10b981', red:'#ef4444', yellow:'#eab308', violet:'#8b5cf6' };
+  var accentColor = /^#[0-9a-fA-F]{3,6}$/.test(CONFIG.color) ? CONFIG.color : (NAMED_THEMES[CONFIG.color] || NAMED_THEMES.purple);
+  var FORMAT_SIZES = { square:{width:160,height:160}, rect:{width:220,height:280}, rectangular:{width:220,height:280}, banner:{width:300,height:100} };
+  var size = FORMAT_SIZES[CONFIG.format] || FORMAT_SIZES.rect;
+  var POSITION_STYLES = {
+    right: 'top:50%; right:16px; transform:translateY(-50%);',
+    left: 'top:50%; left:16px; transform:translateY(-50%);',
+    top: 'top:16px; left:50%; transform:translateX(-50%);',
+    bottom: 'bottom:16px; left:50%; transform:translateX(-50%);',
+  };
+  var posStyle = POSITION_STYLES[CONFIG.position] || POSITION_STYLES.right;
+  var STYLE_ID = 'mc-widget-style';
+  if (!document.getElementById(STYLE_ID)) {
+    var style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent =
+      '.mc-widget{position:fixed;z-index:999999;' + posStyle + 'width:' + size.width + 'px;' +
+      'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}' +
+      '.mc-card{display:block;text-decoration:none;background:#111;border-radius:12px;overflow:hidden;' +
+      'box-shadow:0 8px 24px rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.08);' +
+      'transition:transform .25s ease, box-shadow .25s ease;opacity:0;animation:mc-fade-in .4s ease forwards;}' +
+      '.mc-card:hover{transform:translateY(-4px);box-shadow:0 12px 32px rgba(0,0,0,.45);}' +
+      '.mc-card img{width:100%;height:' + Math.round(size.height * 0.65) + 'px;object-fit:cover;display:block;}' +
+      '.mc-card-body{padding:10px 12px;}' +
+      '.mc-card-title{color:#fff;font-size:13px;font-weight:600;line-height:1.3;margin:0 0 4px;' +
+      'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}' +
+      '.mc-card-tag{display:inline-block;font-size:10px;color:' + accentColor + ';font-weight:700;' +
+      'text-transform:uppercase;letter-spacing:.04em;}' +
+      '.mc-close{position:absolute;top:4px;right:4px;width:20px;height:20px;border-radius:50%;' +
+      'background:rgba(0,0,0,.6);color:#fff;border:none;cursor:pointer;font-size:12px;line-height:20px;' +
+      'text-align:center;padding:0;}' +
+      '@keyframes mc-fade-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}' +
+      '@media (max-width:640px){.mc-widget{display:none;}}';
+    document.head.appendChild(style);
+  }
+  var container = document.createElement('div');
+  container.className = 'mc-widget';
+  container.style.position = 'relative';
+  document.body.appendChild(container);
+  var ads = [], currentIndex = 0, rotateTimer = null, trackedImpressions = {};
+  function apiUrl(path) { return CONFIG.api.replace(/\\/$/, '') + path; }
+  function fetchAds() {
+    var url = apiUrl('/api/ads') + '?site_id=' + encodeURIComponent(CONFIG.siteId) + '&count=' + encodeURIComponent(CONFIG.count) + '&category=' + encodeURIComponent(CONFIG.category);
+    fetch(url).then(function (res) { if (!res.ok) throw new Error('resposta não-ok'); return res.json(); })
+      .then(function (data) {
+        if (data && Array.isArray(data.ads) && data.ads.length > 0) {
+          ads = data.ads;
+          renderCard(ads[0]);
+          if (ads.length > 1) startRotation();
+        }
+      }).catch(function () {});
+  }
+  function track(type, adId) {
+    fetch(apiUrl('/api/track'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: type, site_id: CONFIG.siteId, ad_id: adId }) }).catch(function () {});
+  }
+  function renderCard(ad) {
+    container.innerHTML = '';
+    var card = document.createElement('a');
+    card.className = 'mc-card';
+    card.href = ad.linkUrl;
+    card.target = '_blank';
+    card.rel = 'noopener sponsored';
+    card.setAttribute('data-ad-id', ad.id);
+    card.addEventListener('click', function () { track('click', ad.id); });
+    var img = document.createElement('img');
+    img.src = ad.imageUrl;
+    img.alt = ad.title;
+    img.loading = 'lazy';
+    card.appendChild(img);
+    var body = document.createElement('div');
+    body.className = 'mc-card-body';
+    var tag = document.createElement('span');
+    tag.className = 'mc-card-tag';
+    tag.textContent = 'Publicidade';
+    body.appendChild(tag);
+    var title = document.createElement('p');
+    title.className = 'mc-card-title';
+    title.textContent = ad.title;
+    body.appendChild(title);
+    card.appendChild(body);
+    container.appendChild(card);
+    var closeBtn = document.createElement('button');
+    closeBtn.className = 'mc-close';
+    closeBtn.innerHTML = '&times;';
+    closeBtn.setAttribute('aria-label', 'Fechar anúncio');
+    closeBtn.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      container.style.display = 'none';
+      if (rotateTimer) clearInterval(rotateTimer);
+    });
+    container.appendChild(closeBtn);
+    observeImpression(card, ad.id);
+  }
+  function startRotation() {
+    if (rotateTimer) clearInterval(rotateTimer);
+    rotateTimer = setInterval(function () {
+      currentIndex = (currentIndex + 1) % ads.length;
+      renderCard(ads[currentIndex]);
+    }, CONFIG.interval);
+  }
+  function observeImpression(el, adId) {
+    if (trackedImpressions[adId]) return;
+    if (!('IntersectionObserver' in window)) { track('impression', adId); trackedImpressions[adId] = true; return; }
+    var timer = null;
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          timer = setTimeout(function () {
+            track('impression', adId);
+            trackedImpressions[adId] = true;
+            observer.disconnect();
+          }, 1000);
+        } else if (timer) { clearTimeout(timer); }
+      });
+    }, { threshold: 0.5 });
+    observer.observe(el);
+  }
+  fetchAds();
+})();
+`;
 
 function send(res, status, body) {
   const json = JSON.stringify(body);
@@ -95,20 +237,14 @@ const server = http.createServer(async (req, res) => {
     return send(res, 204, {});
   }
 
-  // Serve o script embed direto (em produção isso normalmente fica num CDN)
+  // Serve o script embed direto da string embutida (sem depender de arquivo externo)
   if (req.method === 'GET' && pathname === '/embed.js') {
-    try {
-      const js = fs.readFileSync(EMBED_JS_PATH, 'utf-8');
-      res.writeHead(200, {
-        'Content-Type': 'application/javascript; charset=utf-8',
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'no-cache',
-      });
-      return res.end(js);
-    } catch (e) {
-      res.writeHead(404);
-      return res.end('não encontrado');
-    }
+    res.writeHead(200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-cache',
+    });
+    return res.end(EMBED_JS);
   }
 
   // Página de teste, pra ver o widget funcionando de verdade
