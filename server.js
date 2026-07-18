@@ -1,4 +1,3 @@
-
 // server.js — API do Meus Cartões, em Node.js puro (módulo http nativo).
 // Zero dependências pra rodar: só precisa do Node instalado.
 // Pra produção, troque `node server.js` local por deploy no Railway/Render (grátis no plano free).
@@ -361,6 +360,32 @@ h1{color:#7c3aed}</style></head>
         clicks,
         revenue: Number(revenue.toFixed(2)),
       });
+    }
+
+    // GET /api/users — lista de usuários com contagem de sites (usado no admin panel)
+    if (req.method === 'GET' && pathname === '/api/users') {
+      const db = readDb();
+      const users = db.users.map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        plan: u.plan,
+        sites: db.sites.filter((s) => s.ownerId === u.id).length,
+        createdAt: u.createdAt,
+      }));
+      return send(res, 200, { users });
+    }
+
+    // GET /api/ads/all — lista completa de anúncios (usado no admin e no dashboard de anunciante)
+    if (req.method === 'GET' && pathname === '/api/ads/all') {
+      const db = readDb();
+      const ads = db.ads.map((ad) => {
+        const adEvents = db.events.filter((e) => e.ad_id === ad.id);
+        const impressions = adEvents.filter((e) => e.type === 'impression').length;
+        const clicks = adEvents.filter((e) => e.type === 'click').length;
+        return { ...ad, impressions, clicks };
+      });
+      return send(res, 200, { ads });
     }
 
     // GET /api/ads?site_id=xxx&count=3&category=saas
